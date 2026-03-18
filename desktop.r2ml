@@ -1,0 +1,49 @@
+<style>
+  .desktop {
+    background: #1a1a2e;
+    width: 100%;
+    height: 100%;
+    position: relative;
+  }
+  .taskbar {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: 48;
+    background: #16213e;
+    flex-direction: row;
+    align-items: center;
+    padding-left: 12;
+    gap: 8;
+    z-index: 9999;
+  }
+  .start-btn {
+    background: #0f3460;
+    color: #e94560;
+    padding: 8;
+    padding-left: 16;
+    padding-right: 16;
+    border-radius: 6;
+    font-size: 16;
+    font-weight: bold;
+  }
+  .taskbar-clock {
+    color: #a0a0c0;
+    font-size: 14;
+    margin-left: auto;
+    padding-right: 16;
+  }
+</style>
+
+<div class="desktop">
+
+  <!-- Desktop area for windows -->
+
+  <!-- Taskbar -->
+  <div class="taskbar">
+    <div class="start-btn">R2ND</div>
+    <div class="taskbar-clock">R2ND Desktop v0.1</div>
+  </div>
+
+</div>

@@ -1,0 +1,9 @@
+# Compiled binaries
+*.exe
+*.ll
+
+# Debug output
+debug_*.txt
+
+# Packages directory
+.mpp_packages/

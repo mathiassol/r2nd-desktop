@@ -1,0 +1,7 @@
+name = "r2nd-desktop"
+main = "src/main.mpp"
+script = "src/app.ms"
+
+
+[dependencies]
+r2nd-ui = "0.4.0"

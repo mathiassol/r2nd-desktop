@@ -1,0 +1,1515 @@
+import "r2nd-ui"
+
+let mut ui_root_id: int = -1;
+let mut click_count: int = 0;
+let mut hr_r2ml_path: string = "desktop.r2ml";
+
+const VK_F1: int = 112;
+const VK_F2: int = 113;
+const VK_F3: int = 114;
+const VK_F5: int = 116;
+
+// ── Config globals ──
+let mut cfg_taskbar_pos: int = 0;
+let mut cfg_taskbar_style: int = 0;
+let mut cfg_taskbar_size: int = 48;
+let mut cfg_wallpaper_r: int = 13;
+let mut cfg_wallpaper_g: int = 17;
+let mut cfg_wallpaper_b: int = 23;
+let mut cfg_accent_r: int = 88;
+let mut cfg_accent_g: int = 166;
+let mut cfg_accent_b: int = 255;
+let mut cfg_taskbar_r: int = 22;
+let mut cfg_taskbar_g: int = 27;
+let mut cfg_taskbar_b: int = 34;
+let mut cfg_taskbar_text_r: int = 201;
+let mut cfg_taskbar_text_g: int = 209;
+let mut cfg_taskbar_text_b: int = 217;
+let mut cfg_titlebar_r: int = 33;
+let mut cfg_titlebar_g: int = 38;
+let mut cfg_titlebar_b: int = 45;
+let mut cfg_text_r: int = 201;
+let mut cfg_text_g: int = 209;
+let mut cfg_text_b: int = 217;
+let mut cfg_show_clock: bool = true;
+let mut cfg_start_text: string = "R2ND";
+let mut cfg_wallpaper_color2_r: int = 22;
+let mut cfg_wallpaper_color2_g: int = 27;
+let mut cfg_wallpaper_color2_b: int = 34;
+let mut cfg_use_gradient: bool = false;
+let mut cfg_start_maximized: bool = true;
+
+// ── Screen dimension globals ──
+let mut g_screen_w: int = 1920;
+let mut g_screen_h: int = 1080;
+
+// ── Snap preview state ──
+let mut snap_preview_active: bool = false;
+let mut snap_preview_x: int = 0;
+let mut snap_preview_y: int = 0;
+let mut snap_preview_w: int = 0;
+let mut snap_preview_h: int = 0;
+let mut snap_target: int = 0;
+let mut snap_pending_target: int = 0;
+let mut snap_pending_x: int = 0;
+let mut snap_pending_y: int = 0;
+let mut snap_pending_w: int = 0;
+let mut snap_pending_h: int = 0;
+let mut last_drag_id: int = -1;
+
+// ── Alt+Tab switcher state ──
+let mut alt_tab_active: bool = false;
+let mut alt_tab_index: int = 0;
+let mut alt_tab_count: int = 0;
+let mut alt_tab_ids: ptr = null;
+
+const CFG_POS_BOTTOM: int = 0;
+const CFG_POS_TOP: int = 1;
+const CFG_POS_LEFT: int = 2;
+const CFG_POS_RIGHT: int = 3;
+
+const CFG_STYLE_WINDOWS: int = 0;
+const CFG_STYLE_GNOME: int = 1;
+const CFG_STYLE_DOCK: int = 2;
+
+// ── Context menu state ──
+let mut ctx_menu_visible: bool = false;
+let mut ctx_menu_x: int = 0;
+let mut ctx_menu_y: int = 0;
+
+// ── Double-click tracking ──
+let mut dblclick_last_frame: int = 0;
+let mut dblclick_last_elem: int = -1;
+let mut frame_counter: int = 0;
+
+// ── Win32 process / file externs for HTML open feature ──
+extern fn system(cmd: ptr) -> i32;
+extern fn CreateFileA(name: ptr, access: u32, share: u32, sec: ptr, disp: u32, flags: u32, tmpl: ptr) -> ptr;
+extern fn ReadFile(file: ptr, buf: ptr, n: u32, done: ptr, ov: ptr) -> i32;
+extern fn WriteFile(file: ptr, buf: ptr, n: u32, done: ptr, ov: ptr) -> i32;
+extern fn CloseHandle(handle: ptr) -> i32;
+extern fn GetLocalTime(lpSystemTime: ptr);
+extern fn GetSystemMetrics(nIndex: i32) -> i32;
+extern fn SetWindowLongA(hWnd: ptr, nIndex: i32, dwNewLong: u32) -> u32;
+extern fn SetWindowPos(hWnd: ptr, hWndInsertAfter: ptr, X: i32, Y: i32, cx: i32, cy: i32, uFlags: u32) -> i32;
+
+// ── Config file reader ──
+fn read_config_file() -> string {
+    let buf = alloc(8193);
+    memset(buf, 0, 8193);
+    let hf = CreateFileA("desktop.conf" as ptr, 0x80000000u32, 1u32, null, 3u32, 0x80u32, null);
+    if (hf as int) != -1 {
+        let done_buf = alloc(4);
+        memset(done_buf, 0, 4);
+        ReadFile(hf, buf, 8192u32, done_buf, null);
+        CloseHandle(hf);
+        free(done_buf);
+    }
+    let result = buf as string;
+    return result;
+}
+
+fn hex_digit(c: int) -> int {
+    if c >= 48 && c <= 57 { return c - 48; }
+    if c >= 65 && c <= 70 { return c - 55; }
+    if c >= 97 && c <= 102 { return c - 87; }
+    return 0;
+}
+
+fn parse_hex_color(s: string, offset: int) -> int {
+    // Parse #RRGGBB starting at offset (which points to #)
+    // Returns packed RGB: (r << 16) | (g << 8) | b
+    let r1 = hex_digit(char_code(char_at(s, offset + 1)));
+    let r2 = hex_digit(char_code(char_at(s, offset + 2)));
+    let g1 = hex_digit(char_code(char_at(s, offset + 3)));
+    let g2 = hex_digit(char_code(char_at(s, offset + 4)));
+    let b1 = hex_digit(char_code(char_at(s, offset + 5)));
+    let b2 = hex_digit(char_code(char_at(s, offset + 6)));
+    let r = r1 * 16 + r2;
+    let g = g1 * 16 + g2;
+    let b = b1 * 16 + b2;
+    return (r * 65536) + (g * 256) + b;
+}
+
+fn cfg_unpack_r(packed: int) -> int { return (packed / 65536) % 256; }
+fn cfg_unpack_g(packed: int) -> int { return (packed / 256) % 256; }
+fn cfg_unpack_b(packed: int) -> int { return packed % 256; }
+
+fn parse_config() {
+    let content = read_config_file();
+    let slen = len(content);
+    if slen == 0 {
+        print("[config] No desktop.conf found, using defaults");
+        return;
+    }
+    print("[config] Parsing desktop.conf (" + to_string(slen) + " bytes)");
+
+    let mut pos = 0;
+    while pos < slen {
+        // Skip leading whitespace
+        while pos < slen {
+            let wc = char_code(char_at(content, pos));
+            if wc == 32 || wc == 9 { pos = pos + 1; } else { break; }
+        }
+        if pos >= slen { break; }
+        // Skip comments and blank lines
+        let ch = char_code(char_at(content, pos));
+        if ch == 35 || ch == 10 || ch == 13 {
+            // Skip to end of line
+            while pos < slen {
+                let lc = char_code(char_at(content, pos));
+                if lc == 10 { pos = pos + 1; break; }
+                pos = pos + 1;
+            }
+            continue;
+        }
+
+        // Read key (until =)
+        let key_start = pos;
+        while pos < slen {
+            if char_code(char_at(content, pos)) == 61 { break; }
+            if char_code(char_at(content, pos)) == 10 { break; }
+            pos = pos + 1;
+        }
+        if pos >= slen || char_code(char_at(content, pos)) != 61 { continue; }
+        let key = substr(content, key_start, pos - key_start);
+        pos = pos + 1; // skip =
+
+        // Read value (until newline)
+        let val_start = pos;
+        while pos < slen {
+            let vc = char_code(char_at(content, pos));
+            if vc == 10 || vc == 13 { break; }
+            pos = pos + 1;
+        }
+        let val = substr(content, val_start, pos - val_start);
+        // Skip \r\n
+        while pos < slen {
+            let sc = char_code(char_at(content, pos));
+            if sc == 10 || sc == 13 { pos = pos + 1; } else { break; }
+        }
+
+        // Apply config values
+        if key == "taskbar-position" {
+            if val == "bottom" { cfg_taskbar_pos = CFG_POS_BOTTOM; }
+            if val == "top" { cfg_taskbar_pos = CFG_POS_TOP; }
+            if val == "left" { cfg_taskbar_pos = CFG_POS_LEFT; }
+            if val == "right" { cfg_taskbar_pos = CFG_POS_RIGHT; }
+        }
+        if key == "taskbar-style" {
+            if val == "windows" { cfg_taskbar_style = CFG_STYLE_WINDOWS; }
+            if val == "gnome" { cfg_taskbar_style = CFG_STYLE_GNOME; }
+            if val == "dock" { cfg_taskbar_style = CFG_STYLE_DOCK; }
+        }
+        if key == "taskbar-size" {
+            cfg_taskbar_size = parse_int(val);
+        }
+        if key == "wallpaper-color" {
+            let packed = parse_hex_color(val, 0);
+            cfg_wallpaper_r = cfg_unpack_r(packed);
+            cfg_wallpaper_g = cfg_unpack_g(packed);
+            cfg_wallpaper_b = cfg_unpack_b(packed);
+        }
+        if key == "accent-color" {
+            let packed = parse_hex_color(val, 0);
+            cfg_accent_r = cfg_unpack_r(packed);
+            cfg_accent_g = cfg_unpack_g(packed);
+            cfg_accent_b = cfg_unpack_b(packed);
+        }
+        if key == "taskbar-color" {
+            let packed = parse_hex_color(val, 0);
+            cfg_taskbar_r = cfg_unpack_r(packed);
+            cfg_taskbar_g = cfg_unpack_g(packed);
+            cfg_taskbar_b = cfg_unpack_b(packed);
+        }
+        if key == "taskbar-text" {
+            let packed = parse_hex_color(val, 0);
+            cfg_taskbar_text_r = cfg_unpack_r(packed);
+            cfg_taskbar_text_g = cfg_unpack_g(packed);
+            cfg_taskbar_text_b = cfg_unpack_b(packed);
+        }
+        if key == "titlebar-color" {
+            let packed = parse_hex_color(val, 0);
+            cfg_titlebar_r = cfg_unpack_r(packed);
+            cfg_titlebar_g = cfg_unpack_g(packed);
+            cfg_titlebar_b = cfg_unpack_b(packed);
+        }
+        if key == "text-color" {
+            let packed = parse_hex_color(val, 0);
+            cfg_text_r = cfg_unpack_r(packed);
+            cfg_text_g = cfg_unpack_g(packed);
+            cfg_text_b = cfg_unpack_b(packed);
+        }
+        if key == "show-clock" {
+            cfg_show_clock = val == "true";
+        }
+        if key == "start-button-text" {
+            cfg_start_text = val;
+        }
+        if key == "wallpaper-gradient" {
+            let packed = parse_hex_color(val, 0);
+            cfg_wallpaper_color2_r = cfg_unpack_r(packed);
+            cfg_wallpaper_color2_g = cfg_unpack_g(packed);
+            cfg_wallpaper_color2_b = cfg_unpack_b(packed);
+            cfg_use_gradient = true;
+        }
+        if key == "start-maximized" {
+            cfg_start_maximized = val == "true";
+        }
+    }
+
+    print("[config] taskbar-position=" + to_string(cfg_taskbar_pos) + " style=" + to_string(cfg_taskbar_style) + " size=" + to_string(cfg_taskbar_size));
+}
+
+fn hex_char(v: int) -> string {
+    if v == 0 { return "0"; } if v == 1 { return "1"; } if v == 2 { return "2"; }
+    if v == 3 { return "3"; } if v == 4 { return "4"; } if v == 5 { return "5"; }
+    if v == 6 { return "6"; } if v == 7 { return "7"; } if v == 8 { return "8"; }
+    if v == 9 { return "9"; } if v == 10 { return "a"; } if v == 11 { return "b"; }
+    if v == 12 { return "c"; } if v == 13 { return "d"; } if v == 14 { return "e"; }
+    if v == 15 { return "f"; }
+    return "0";
+}
+
+fn byte_hex(v: int) -> string {
+    return hex_char(v / 16) + hex_char(v % 16);
+}
+
+fn read_u16(buf: ptr, off: int) -> int {
+    let addr = (buf as int) + off;
+    let b0 = *((addr) as *u8);
+    let b1 = *((addr + 1) as *u8);
+    return (b0 as int) + ((b1 as int) * 256);
+}
+
+fn get_clock_string() -> string {
+    let st = alloc(16);
+    memset(st, 0, 16);
+    GetLocalTime(st);
+    let hour = read_u16(st, 8);
+    let minute = read_u16(st, 10);
+    free(st);
+    let mut h_str = to_string(hour);
+    if hour < 10 { h_str = "0" + h_str; }
+    let mut m_str = to_string(minute);
+    if minute < 10 { m_str = "0" + m_str; }
+    return h_str + ":" + m_str;
+}
+
+fn rgb_hex(r: int, g: int, b: int) -> string {
+    return "#" + byte_hex(r) + byte_hex(g) + byte_hex(b);
+}
+
+fn generate_desktop_r2ml() -> string {
+    let tb_bg = rgb_hex(cfg_taskbar_r, cfg_taskbar_g, cfg_taskbar_b);
+    let tb_fg = rgb_hex(cfg_taskbar_text_r, cfg_taskbar_text_g, cfg_taskbar_text_b);
+    let wp_bg = rgb_hex(cfg_wallpaper_r, cfg_wallpaper_g, cfg_wallpaper_b);
+    let accent = rgb_hex(cfg_accent_r, cfg_accent_g, cfg_accent_b);
+    let tbar_bg = rgb_hex(cfg_titlebar_r, cfg_titlebar_g, cfg_titlebar_b);
+    let txt_fg = rgb_hex(cfg_text_r, cfg_text_g, cfg_text_b);
+    let tb_size = to_string(cfg_taskbar_size);
+
+    // Build taskbar content based on style
+    let mut tb_content = "";
+
+    if cfg_taskbar_style == CFG_STYLE_WINDOWS {
+        // Windows style: [Start] | [window-list...] | [tray] [clock]
+        tb_content = "<div background=\"" + accent + "\" color=\"#ffffff\" padding=\"6\" padding-left=\"16\" padding-right=\"16\" border-radius=\"4\" font-size=\"14\" font-weight=\"bold\">" + cfg_start_text + "</div>";
+        tb_content = tb_content + "<div color=\"" + tb_fg + "\" font-size=\"12\" padding-left=\"8\">|</div>";
+        tb_content = tb_content + "<div id=\"wm-taskbar-list\" flex-direction=\"row\" gap=\"4\" flex-grow=\"1\" padding-left=\"8\" align-items=\"center\"></div>";
+        if cfg_show_clock {
+            let clock = get_clock_string();
+            tb_content = tb_content + "<div color=\"" + tb_fg + "\" font-size=\"13\" padding-right=\"16\">" + clock + "</div>";
+        }
+    }
+    if cfg_taskbar_style == CFG_STYLE_GNOME {
+        // GNOME style: [Activities]  ...  [clock center]  ...  [tray]
+        tb_content = "<div color=\"" + tb_fg + "\" font-size=\"14\" padding-left=\"12\" padding-right=\"12\">Activities</div>";
+        tb_content = tb_content + "<div flex-grow=\"1\"></div>";
+        if cfg_show_clock {
+            let clock = get_clock_string();
+            tb_content = tb_content + "<div color=\"#ffffff\" font-size=\"14\" font-weight=\"bold\">" + clock + "</div>";
+        }
+        tb_content = tb_content + "<div flex-grow=\"1\"></div>";
+        tb_content = tb_content + "<div color=\"" + tb_fg + "\" font-size=\"12\" padding-right=\"12\">" + "\xe2\x97\x8f" + "</div>";
+    }
+    if cfg_taskbar_style == CFG_STYLE_DOCK {
+        // Dock style: centered icons with rounded background
+        tb_content = "<div flex-grow=\"1\"></div>";
+        tb_content = tb_content + "<div flex-direction=\"row\" gap=\"4\" background=\"" + accent + "\" padding=\"6\" padding-left=\"12\" padding-right=\"12\" border-radius=\"12\">";
+        tb_content = tb_content + "<div color=\"#ffffff\" font-size=\"18\" padding=\"4\">" + "\xe2\x97\x8f" + "</div>";
+        tb_content = tb_content + "<div color=\"#ffffff\" font-size=\"18\" padding=\"4\">" + "\xe2\x97\x8b" + "</div>";
+        tb_content = tb_content + "<div color=\"#ffffff\" font-size=\"18\" padding=\"4\">" + "\xe2\x96\xa0" + "</div>";
+        tb_content = tb_content + "</div>";
+        tb_content = tb_content + "<div flex-grow=\"1\"></div>";
+    }
+
+    // Use flex layout - much simpler than absolute positioning
+    // For top/bottom: flex-col with taskbar before/after desktop area
+    // For left/right: flex-row with taskbar before/after desktop area
+
+    let mut r2ml = "";
+
+    let mut root_bg = " background=\"" + wp_bg + "\"";
+    if cfg_use_gradient {
+        let wp_bg2 = rgb_hex(cfg_wallpaper_color2_r, cfg_wallpaper_color2_g, cfg_wallpaper_color2_b);
+        root_bg = " background=\"linear(180deg, " + wp_bg + ", " + wp_bg2 + ")\"";
+    }
+
+    if cfg_taskbar_pos == CFG_POS_BOTTOM {
+        r2ml = "<div width=\"100%\" height=\"100%\"" + root_bg + " flex-direction=\"column\">";
+        r2ml = r2ml + "<div id=\"desktop-area\" flex-grow=\"1\" position=\"relative\"></div>";
+        r2ml = r2ml + "<div id=\"taskbar\" background=\"" + tb_bg + "\" height=\"" + tb_size + "\" flex-direction=\"row\" align-items=\"center\" gap=\"8\" padding-left=\"8\" padding-right=\"8\">";
+        r2ml = r2ml + tb_content;
+        r2ml = r2ml + "</div>";
+        r2ml = r2ml + "</div>";
+    }
+    if cfg_taskbar_pos == CFG_POS_TOP {
+        r2ml = "<div width=\"100%\" height=\"100%\"" + root_bg + " flex-direction=\"column\">";
+        r2ml = r2ml + "<div id=\"taskbar\" background=\"" + tb_bg + "\" height=\"" + tb_size + "\" flex-direction=\"row\" align-items=\"center\" gap=\"8\" padding-left=\"8\" padding-right=\"8\">";
+        r2ml = r2ml + tb_content;
+        r2ml = r2ml + "</div>";
+        r2ml = r2ml + "<div id=\"desktop-area\" flex-grow=\"1\" position=\"relative\"></div>";
+        r2ml = r2ml + "</div>";
+    }
+    if cfg_taskbar_pos == CFG_POS_LEFT {
+        r2ml = "<div width=\"100%\" height=\"100%\"" + root_bg + " flex-direction=\"row\">";
+        r2ml = r2ml + "<div id=\"taskbar\" background=\"" + tb_bg + "\" width=\"" + tb_size + "\" flex-direction=\"column\" align-items=\"center\" gap=\"8\" padding-top=\"8\" padding-bottom=\"8\">";
+        r2ml = r2ml + tb_content;
+        r2ml = r2ml + "</div>";
+        r2ml = r2ml + "<div id=\"desktop-area\" flex-grow=\"1\" position=\"relative\"></div>";
+        r2ml = r2ml + "</div>";
+    }
+    if cfg_taskbar_pos == CFG_POS_RIGHT {
+        r2ml = "<div width=\"100%\" height=\"100%\"" + root_bg + " flex-direction=\"row\">";
+        r2ml = r2ml + "<div id=\"desktop-area\" flex-grow=\"1\" position=\"relative\"></div>";
+        r2ml = r2ml + "<div id=\"taskbar\" background=\"" + tb_bg + "\" width=\"" + tb_size + "\" flex-direction=\"column\" align-items=\"center\" gap=\"8\" padding-top=\"8\" padding-bottom=\"8\">";
+        r2ml = r2ml + tb_content;
+        r2ml = r2ml + "</div>";
+        r2ml = r2ml + "</div>";
+    }
+
+    print("[desktop] Generated R2ML (" + to_string(len(r2ml)) + " chars)");
+    print(r2ml);
+    return r2ml;
+}
+
+// ── HTML open feature ──
+
+// Read _r2nd_pick.txt into a heap buffer (caller must free)
+fn read_pick_file() -> ptr {
+    let buf = alloc(4097);
+    memset(buf, 0, 4097);
+    let hf = CreateFileA("_r2nd_pick.txt" as ptr, 0x80000000u32, 1u32, null, 3u32, 0x80u32, null);
+    if (hf as int) != -1 {
+        let done_buf = alloc(4);
+        memset(done_buf, 0, 4);
+        ReadFile(hf, buf, 4096u32, done_buf, null);
+        CloseHandle(hf);
+        free(done_buf);
+    }
+    return buf;
+}
+
+fn check_done(buf: ptr) -> bool {
+    let s = buf as string;
+    return s == "done";
+}
+
+// Reserved for future desktop commands
+
+// ══════════════════════════════════════════════════════════════
+// Phase 2: Window Manager Core
+// ══════════════════════════════════════════════════════════════
+
+const WM_MAX_WINDOWS: int = 16;
+const WM_TITLEBAR_H: int = 32;
+const WM_MIN_W: int = 200;
+const WM_MIN_H: int = 120;
+
+// Window states
+const WM_STATE_CLOSED: int = 0;
+const WM_STATE_NORMAL: int = 1;
+const WM_STATE_MINIMIZED: int = 2;
+const WM_STATE_MAXIMIZED: int = 3;
+
+// Per-window data (parallel arrays)
+let mut wm_state: ptr = null;       // int[16] — WM_STATE_*
+let mut wm_frame_id: ptr = null;    // int[16] — outer frame element id
+let mut wm_titlebar_id: ptr = null; // int[16] — titlebar element id
+let mut wm_content_id: ptr = null;  // int[16] — content area element id
+let mut wm_close_id: ptr = null;    // int[16] — close button element id
+let mut wm_max_id: ptr = null;      // int[16] — maximize button element id
+let mut wm_min_id: ptr = null;      // int[16] — minimize button element id
+let mut wm_title_id: ptr = null;    // int[16] — title text element id
+let mut wm_taskbtn_id: ptr = null;  // int[16] — taskbar button element id
+// Saved bounds for restore from maximized
+let mut wm_save_x: ptr = null;      // int[16]
+let mut wm_save_y: ptr = null;      // int[16]
+let mut wm_save_w: ptr = null;      // int[16]
+let mut wm_save_h: ptr = null;      // int[16]
+
+let mut wm_count: int = 0;
+let mut wm_next_z: int = 10;
+let mut wm_desktop_id: int = -1;
+let mut wm_taskbar_list_id: int = -1;
+
+fn wm_init() {
+    wm_state      = alloc(WM_MAX_WINDOWS * 8); memset(wm_state, 0, WM_MAX_WINDOWS * 8);
+    wm_frame_id   = alloc(WM_MAX_WINDOWS * 8); memset(wm_frame_id, 0, WM_MAX_WINDOWS * 8);
+    wm_titlebar_id = alloc(WM_MAX_WINDOWS * 8); memset(wm_titlebar_id, 0, WM_MAX_WINDOWS * 8);
+    wm_content_id = alloc(WM_MAX_WINDOWS * 8); memset(wm_content_id, 0, WM_MAX_WINDOWS * 8);
+    wm_close_id   = alloc(WM_MAX_WINDOWS * 8); memset(wm_close_id, 0, WM_MAX_WINDOWS * 8);
+    wm_max_id     = alloc(WM_MAX_WINDOWS * 8); memset(wm_max_id, 0, WM_MAX_WINDOWS * 8);
+    wm_min_id     = alloc(WM_MAX_WINDOWS * 8); memset(wm_min_id, 0, WM_MAX_WINDOWS * 8);
+    wm_title_id   = alloc(WM_MAX_WINDOWS * 8); memset(wm_title_id, 0, WM_MAX_WINDOWS * 8);
+    wm_taskbtn_id = alloc(WM_MAX_WINDOWS * 8); memset(wm_taskbtn_id, 0, WM_MAX_WINDOWS * 8);
+    wm_save_x     = alloc(WM_MAX_WINDOWS * 8); memset(wm_save_x, 0, WM_MAX_WINDOWS * 8);
+    wm_save_y     = alloc(WM_MAX_WINDOWS * 8); memset(wm_save_y, 0, WM_MAX_WINDOWS * 8);
+    wm_save_w     = alloc(WM_MAX_WINDOWS * 8); memset(wm_save_w, 0, WM_MAX_WINDOWS * 8);
+    wm_save_h     = alloc(WM_MAX_WINDOWS * 8); memset(wm_save_h, 0, WM_MAX_WINDOWS * 8);
+    alt_tab_ids   = alloc(WM_MAX_WINDOWS * 8); memset(alt_tab_ids, 0, WM_MAX_WINDOWS * 8);
+}
+
+fn wm_get_i(arr: ptr, idx: int) -> int {
+    return *((arr as int + idx * 8) as *int);
+}
+
+fn wm_set_i(arr: ptr, idx: int, val: int) {
+    *((arr as int + idx * 8) as *int) = val;
+}
+
+fn wm_create_window(title: string, wx: int, wy: int, ww: int, wh: int) -> int {
+    if wm_count >= WM_MAX_WINDOWS { return -1; }
+    let idx = wm_count;
+    wm_count = wm_count + 1;
+
+    let parent = wm_desktop_id;
+    if parent < 0 { return -1; }
+
+    let tb_r = cfg_titlebar_r;
+    let tb_g = cfg_titlebar_g;
+    let tb_b = cfg_titlebar_b;
+    let tb_color = rgb(tb_r, tb_g, tb_b) as int;
+    let tb_border = rgb(tb_r + 20, tb_g + 20, tb_b + 20) as int;
+    let text_color = rgb(cfg_text_r, cfg_text_g, cfg_text_b) as int;
+    let content_bg = rgb(13, 17, 23) as int;
+    let btn_hover_close = rgb(200, 50, 50) as int;
+
+    // Frame (outer container) — position absolute, draggable, resizable
+    let frame = ui_div(parent);
+    ui_set(frame, EF_POSITION, EPOS_ABSOLUTE);
+    ui_set_bounds(frame, wx, wy, ww, wh);
+    ui_set(frame, EF_POS_LEFT, wx);
+    ui_set(frame, EF_POS_TOP, wy);
+    ui_set(frame, EF_LAYOUT, ELAYOUT_FLEX_COL);
+    ui_set(frame, EF_BG, content_bg);
+    ui_set(frame, EF_BORDER_COLOR, tb_border);
+    ui_set(frame, EF_BORDER_W, 1);
+    ui_set(frame, EF_BORDER_RADIUS, 8);
+    ui_set(frame, EF_OVERFLOW, 1);
+    ui_set(frame, EF_Z_INDEX, wm_next_z);
+    ui_set(frame, EF_DRAGGABLE, 1);
+    ui_set(frame, EF_RESIZABLE, 1);
+    wm_next_z = wm_next_z + 1;
+
+    // Titlebar — flex-row, drag handle
+    let titlebar = ui_div(frame);
+    ui_set(titlebar, EF_LAYOUT, ELAYOUT_FLEX_ROW);
+    ui_set(titlebar, EF_H, WM_TITLEBAR_H);
+    ui_set(titlebar, EF_ORIG_H, WM_TITLEBAR_H);
+    ui_set(titlebar, EF_BG, tb_color);
+    ui_set(titlebar, EF_ALIGN_ITEMS, 2);
+    ui_set(titlebar, EF_PAD_L, 10);
+    ui_set(titlebar, EF_PAD_R, 4);
+    ui_set(titlebar, EF_DRAG_HANDLE, 1);
+
+    // Title text — pointer-events:none so clicks pass through to titlebar drag handle
+    let title_el = ui_label(titlebar, title);
+    ui_set(title_el, EF_FG, text_color);
+    ui_set(title_el, EF_FG_SET, 1);
+    ui_set(title_el, EF_FONT_SIZE, 13);
+    ui_set(title_el, EF_FONT_SIZE_SET, 1);
+    ui_set(title_el, EF_FLEX_GROW, 1);
+    ui_set(title_el, EF_POINTER_EVENTS, 1);
+
+    // Window control buttons: minimize, maximize, close
+    let btn_size = 28;
+
+    // Minimize button (─)
+    let min_btn = ui_div(titlebar);
+    ui_set(min_btn, EF_W, btn_size);
+    ui_set(min_btn, EF_ORIG_W, btn_size);
+    ui_set(min_btn, EF_H, btn_size);
+    ui_set(min_btn, EF_ORIG_H, btn_size);
+    ui_set(min_btn, EF_BORDER_RADIUS, 4);
+    ui_set(min_btn, EF_LAYOUT, ELAYOUT_FLEX_ROW);
+    ui_set(min_btn, EF_JUSTIFY, 1);
+    ui_set(min_btn, EF_ALIGN_ITEMS, 2);
+    let min_lbl = ui_label(min_btn, "-");
+    ui_set(min_lbl, EF_FG, rgb(180, 180, 180) as int);
+    ui_set(min_lbl, EF_FG_SET, 1);
+    ui_set(min_lbl, EF_FONT_SIZE, 16);
+    ui_set(min_lbl, EF_FONT_SIZE_SET, 1);
+
+    // Maximize button (□)
+    let max_btn = ui_div(titlebar);
+    ui_set(max_btn, EF_W, btn_size);
+    ui_set(max_btn, EF_ORIG_W, btn_size);
+    ui_set(max_btn, EF_H, btn_size);
+    ui_set(max_btn, EF_ORIG_H, btn_size);
+    ui_set(max_btn, EF_BORDER_RADIUS, 4);
+    ui_set(max_btn, EF_LAYOUT, ELAYOUT_FLEX_ROW);
+    ui_set(max_btn, EF_JUSTIFY, 1);
+    ui_set(max_btn, EF_ALIGN_ITEMS, 2);
+    let max_lbl = ui_label(max_btn, "[]");
+    ui_set(max_lbl, EF_FG, rgb(180, 180, 180) as int);
+    ui_set(max_lbl, EF_FG_SET, 1);
+    ui_set(max_lbl, EF_FONT_SIZE, 12);
+    ui_set(max_lbl, EF_FONT_SIZE_SET, 1);
+
+    // Close button (✕)
+    let close_btn = ui_div(titlebar);
+    ui_set(close_btn, EF_W, btn_size);
+    ui_set(close_btn, EF_ORIG_W, btn_size);
+    ui_set(close_btn, EF_H, btn_size);
+    ui_set(close_btn, EF_ORIG_H, btn_size);
+    ui_set(close_btn, EF_BORDER_RADIUS, 4);
+    ui_set(close_btn, EF_LAYOUT, ELAYOUT_FLEX_ROW);
+    ui_set(close_btn, EF_JUSTIFY, 1);
+    ui_set(close_btn, EF_ALIGN_ITEMS, 2);
+    let close_lbl = ui_label(close_btn, "X");
+    ui_set(close_lbl, EF_FG, rgb(180, 180, 180) as int);
+    ui_set(close_lbl, EF_FG_SET, 1);
+    ui_set(close_lbl, EF_FONT_SIZE, 13);
+    ui_set(close_lbl, EF_FONT_SIZE_SET, 1);
+
+    // Content area — fills remaining space
+    let content = ui_div(frame);
+    ui_set(content, EF_FLEX_GROW, 1);
+    ui_set(content, EF_BG, content_bg);
+    ui_set(content, EF_OVERFLOW, 1);
+    ui_set(content, EF_LAYOUT, ELAYOUT_FLEX_COL);
+    ui_set(content, EF_PADDING, 12);
+
+    // Store IDs
+    wm_set_i(wm_state, idx, WM_STATE_NORMAL);
+    wm_set_i(wm_frame_id, idx, frame);
+    wm_set_i(wm_titlebar_id, idx, titlebar);
+    wm_set_i(wm_content_id, idx, content);
+    wm_set_i(wm_close_id, idx, close_btn);
+    wm_set_i(wm_max_id, idx, max_btn);
+    wm_set_i(wm_min_id, idx, min_btn);
+    wm_set_i(wm_title_id, idx, title_el);
+    wm_set_i(wm_save_x, idx, wx);
+    wm_set_i(wm_save_y, idx, wy);
+    wm_set_i(wm_save_w, idx, ww);
+    wm_set_i(wm_save_h, idx, wh);
+
+    // Add taskbar button
+    if wm_taskbar_list_id >= 0 {
+        let tb_btn = ui_div(wm_taskbar_list_id);
+        ui_set(tb_btn, EF_BG, rgb(40, 45, 55) as int);
+        ui_set(tb_btn, EF_BORDER_RADIUS, 4);
+        ui_set(tb_btn, EF_PAD_L, 10);
+        ui_set(tb_btn, EF_PAD_R, 10);
+        ui_set(tb_btn, EF_H, 30);
+        ui_set(tb_btn, EF_ORIG_H, 30);
+        ui_set(tb_btn, EF_LAYOUT, ELAYOUT_FLEX_ROW);
+        ui_set(tb_btn, EF_ALIGN_ITEMS, 2);
+        let tb_lbl = ui_label(tb_btn, title);
+        ui_set(tb_lbl, EF_FG, rgb(201, 209, 217) as int);
+        ui_set(tb_lbl, EF_FG_SET, 1);
+        ui_set(tb_lbl, EF_FONT_SIZE, 12);
+        ui_set(tb_lbl, EF_FONT_SIZE_SET, 1);
+        wm_set_i(wm_taskbtn_id, idx, tb_btn);
+    }
+
+    ui_need_relayout = true;
+    wm_focus_window(idx);
+    return idx;
+}
+
+fn wm_focus_window(idx: int) {
+    if idx < 0 || idx >= wm_count { return; }
+    if wm_get_i(wm_state, idx) == WM_STATE_CLOSED { return; }
+    let frame = wm_get_i(wm_frame_id, idx);
+    wm_next_z = wm_next_z + 1;
+    ui_set(frame, EF_Z_INDEX, wm_next_z);
+
+    // Highlight active taskbar button, dim others
+    // Focus ring: brighten focused titlebar, reset others
+    let accent = rgb(cfg_accent_r, cfg_accent_g, cfg_accent_b) as int;
+    let dim_bg = rgb(40, 45, 55) as int;
+    let focused_tb_color = rgb(cfg_titlebar_r + 12, cfg_titlebar_g + 15, cfg_titlebar_b + 22) as int;
+    let normal_tb_color = rgb(cfg_titlebar_r, cfg_titlebar_g, cfg_titlebar_b) as int;
+    let normal_border = rgb(cfg_titlebar_r + 20, cfg_titlebar_g + 20, cfg_titlebar_b + 20) as int;
+    let mut i = 0;
+    while i < wm_count {
+        if wm_get_i(wm_state, i) != WM_STATE_CLOSED {
+            let tb = wm_get_i(wm_taskbtn_id, i);
+            let tbar = wm_get_i(wm_titlebar_id, i);
+            let fr = wm_get_i(wm_frame_id, i);
+            if i == idx {
+                if tb > 0 { ui_set(tb, EF_BG, accent); }
+                ui_set(tbar, EF_BG, focused_tb_color);
+                ui_set(fr, EF_BORDER_COLOR, accent);
+            } else {
+                if tb > 0 { ui_set(tb, EF_BG, dim_bg); }
+                ui_set(tbar, EF_BG, normal_tb_color);
+                ui_set(fr, EF_BORDER_COLOR, normal_border);
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn wm_close_window(idx: int) {
+    if idx < 0 || idx >= wm_count { return; }
+    wm_set_i(wm_state, idx, WM_STATE_CLOSED);
+    let frame = wm_get_i(wm_frame_id, idx);
+    ui_set(frame, EF_VISIBLE, 0);
+    ui_set(frame, EF_DISPLAY, 1);
+    // Hide taskbar button
+    let tb = wm_get_i(wm_taskbtn_id, idx);
+    if tb > 0 {
+        ui_set(tb, EF_VISIBLE, 0);
+        ui_set(tb, EF_DISPLAY, 1);
+    }
+    ui_need_relayout = true;
+}
+
+fn wm_minimize_window(idx: int) {
+    if idx < 0 || idx >= wm_count { return; }
+    let state = wm_get_i(wm_state, idx);
+    if state == WM_STATE_CLOSED { return; }
+    wm_set_i(wm_state, idx, WM_STATE_MINIMIZED);
+    let frame = wm_get_i(wm_frame_id, idx);
+    ui_set(frame, EF_VISIBLE, 0);
+    ui_need_relayout = true;
+}
+
+fn wm_restore_window(idx: int) {
+    if idx < 0 || idx >= wm_count { return; }
+    let state = wm_get_i(wm_state, idx);
+    if state == WM_STATE_CLOSED { return; }
+    let frame = wm_get_i(wm_frame_id, idx);
+    if state == WM_STATE_MAXIMIZED {
+        // Restore from maximized
+        let sx = wm_get_i(wm_save_x, idx);
+        let sy = wm_get_i(wm_save_y, idx);
+        let sw = wm_get_i(wm_save_w, idx);
+        let sh = wm_get_i(wm_save_h, idx);
+        ui_set_bounds(frame, sx, sy, sw, sh);
+        ui_set(frame, EF_POS_LEFT, sx);
+        ui_set(frame, EF_POS_TOP, sy);
+        ui_set(frame, EF_BORDER_RADIUS, 8);
+    }
+    wm_set_i(wm_state, idx, WM_STATE_NORMAL);
+    ui_set(frame, EF_VISIBLE, 1);
+    wm_focus_window(idx);
+    ui_need_relayout = true;
+}
+
+fn wm_maximize_window(idx: int) {
+    if idx < 0 || idx >= wm_count { return; }
+    let state = wm_get_i(wm_state, idx);
+    if state == WM_STATE_CLOSED { return; }
+    if state == WM_STATE_MAXIMIZED {
+        wm_restore_window(idx);
+        return;
+    }
+    let frame = wm_get_i(wm_frame_id, idx);
+    // Save current bounds — use POS_LEFT/TOP which is where drag puts them
+    wm_set_i(wm_save_x, idx, ui_get(frame, EF_POS_LEFT));
+    wm_set_i(wm_save_y, idx, ui_get(frame, EF_POS_TOP));
+    wm_set_i(wm_save_w, idx, ui_get(frame, EF_W));
+    wm_set_i(wm_save_h, idx, ui_get(frame, EF_H));
+    // Fill desktop area
+    let dw = ui_get(wm_desktop_id, EF_W);
+    let dh = ui_get(wm_desktop_id, EF_H);
+    ui_set_bounds(frame, 0, 0, dw, dh);
+    ui_set(frame, EF_POS_LEFT, 0);
+    ui_set(frame, EF_POS_TOP, 0);
+    ui_set(frame, EF_BORDER_RADIUS, 0);
+    wm_set_i(wm_state, idx, WM_STATE_MAXIMIZED);
+    wm_focus_window(idx);
+    ui_need_relayout = true;
+}
+
+// Find window index by element id (checks frame, titlebar, close/max/min buttons)
+fn wm_find_by_elem(elem_id: int) -> int {
+    let mut i = 0;
+    while i < wm_count {
+        if wm_get_i(wm_frame_id, i) == elem_id { return i; }
+        if wm_get_i(wm_titlebar_id, i) == elem_id { return i; }
+        if wm_get_i(wm_close_id, i) == elem_id { return i; }
+        if wm_get_i(wm_max_id, i) == elem_id { return i; }
+        if wm_get_i(wm_min_id, i) == elem_id { return i; }
+        if wm_get_i(wm_taskbtn_id, i) == elem_id { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// Check if elem_id or any ancestor matches a known WM button and act accordingly
+fn wm_handle_click(elem_id: int) {
+    // Walk up from clicked element to find matching WM button
+    let mut cur = elem_id;
+    let mut depth = 0;
+    while cur >= 0 && depth < 10 {
+        let mut i = 0;
+        while i < wm_count {
+            if wm_get_i(wm_state, i) != WM_STATE_CLOSED {
+                if wm_get_i(wm_close_id, i) == cur {
+                    wm_close_window(i);
+                    return;
+                }
+                if wm_get_i(wm_max_id, i) == cur {
+                    wm_maximize_window(i);
+                    return;
+                }
+                if wm_get_i(wm_min_id, i) == cur {
+                    wm_minimize_window(i);
+                    return;
+                }
+                if wm_get_i(wm_taskbtn_id, i) == cur {
+                    let state = wm_get_i(wm_state, i);
+                    if state == WM_STATE_MINIMIZED {
+                        wm_restore_window(i);
+                    } else {
+                        wm_minimize_window(i);
+                    }
+                    return;
+                }
+            }
+            i = i + 1;
+        }
+        cur = ui_get(cur, EF_PARENT);
+        depth = depth + 1;
+    }
+
+    // Focus window if clicked anywhere on it
+    cur = elem_id;
+    depth = 0;
+    while cur >= 0 && depth < 15 {
+        let mut i = 0;
+        while i < wm_count {
+            if wm_get_i(wm_frame_id, i) == cur && wm_get_i(wm_state, i) != WM_STATE_CLOSED {
+                wm_focus_window(i);
+                return;
+            }
+            i = i + 1;
+        }
+        cur = ui_get(cur, EF_PARENT);
+        depth = depth + 1;
+    }
+}
+
+// Spawn demo windows for testing
+fn wm_spawn_demo_windows() {
+    // Terminal-style window
+    let w0 = wm_create_window("Terminal", 60, 40, 500, 350);
+    if w0 >= 0 {
+        let c0 = wm_get_i(wm_content_id, w0);
+        let line1 = ui_label(c0, "R2ND Desktop v0.1");
+        ui_set(line1, EF_FG, rgb(88, 166, 255) as int);
+        ui_set(line1, EF_FG_SET, 1);
+        ui_set(line1, EF_FONT_SIZE, 13);
+        ui_set(line1, EF_FONT_SIZE_SET, 1);
+        let line2 = ui_label(c0, "Window Manager: Phase 2 active");
+        ui_set(line2, EF_FG, rgb(125, 211, 132) as int);
+        ui_set(line2, EF_FG_SET, 1);
+        ui_set(line2, EF_FONT_SIZE, 13);
+        ui_set(line2, EF_FONT_SIZE_SET, 1);
+        let line3 = ui_label(c0, "");
+        let line4 = ui_label(c0, "$ Drag titlebar to move");
+        ui_set(line4, EF_FG, rgb(201, 209, 217) as int);
+        ui_set(line4, EF_FG_SET, 1);
+        ui_set(line4, EF_FONT_SIZE, 13);
+        ui_set(line4, EF_FONT_SIZE_SET, 1);
+        let line5 = ui_label(c0, "$ Resize from edges");
+        ui_set(line5, EF_FG, rgb(201, 209, 217) as int);
+        ui_set(line5, EF_FG_SET, 1);
+        ui_set(line5, EF_FONT_SIZE, 13);
+        ui_set(line5, EF_FONT_SIZE_SET, 1);
+        let line6 = ui_label(c0, "$ Click minimize/maximize/close");
+        ui_set(line6, EF_FG, rgb(201, 209, 217) as int);
+        ui_set(line6, EF_FG_SET, 1);
+        ui_set(line6, EF_FONT_SIZE, 13);
+        ui_set(line6, EF_FONT_SIZE_SET, 1);
+    }
+
+    // About window
+    let w1 = wm_create_window("About R2ND", 300, 160, 400, 280);
+    if w1 >= 0 {
+        let c1 = wm_get_i(wm_content_id, w1);
+        let h1 = ui_label(c1, "R2ND Desktop Environment");
+        ui_set(h1, EF_FG, rgb(240, 246, 252) as int);
+        ui_set(h1, EF_FG_SET, 1);
+        ui_set(h1, EF_FONT_SIZE, 18);
+        ui_set(h1, EF_FONT_SIZE_SET, 1);
+        ui_set(h1, EF_FONT_WEIGHT, 1);
+        let s1 = ui_label(c1, "");
+        let d1 = ui_label(c1, "Built with R2ND UI Framework");
+        ui_set(d1, EF_FG, rgb(150, 160, 175) as int);
+        ui_set(d1, EF_FG_SET, 1);
+        ui_set(d1, EF_FONT_SIZE, 13);
+        ui_set(d1, EF_FONT_SIZE_SET, 1);
+        let d2 = ui_label(c1, "Software-rendered at 60fps");
+        ui_set(d2, EF_FG, rgb(150, 160, 175) as int);
+        ui_set(d2, EF_FG_SET, 1);
+        ui_set(d2, EF_FONT_SIZE, 13);
+        ui_set(d2, EF_FONT_SIZE_SET, 1);
+        let d3 = ui_label(c1, "Custom M++ / R2ML stack");
+        ui_set(d3, EF_FG, rgb(150, 160, 175) as int);
+        ui_set(d3, EF_FG_SET, 1);
+        ui_set(d3, EF_FONT_SIZE, 13);
+        ui_set(d3, EF_FONT_SIZE_SET, 1);
+    }
+}
+
+fn wm_cascade_windows() {
+    let mut cx = 30;
+    let mut cy = 30;
+    let mut i = 0;
+    while i < wm_count {
+        if wm_get_i(wm_state, i) == WM_STATE_NORMAL || wm_get_i(wm_state, i) == WM_STATE_MAXIMIZED {
+            let frame = wm_get_i(wm_frame_id, i);
+            let w = 500;
+            let h = 350;
+            ui_set_bounds(frame, cx, cy, w, h);
+            ui_set(frame, EF_POS_LEFT, cx);
+            ui_set(frame, EF_POS_TOP, cy);
+            ui_set(frame, EF_BORDER_RADIUS, 8);
+            ui_set(frame, EF_VISIBLE, 1);
+            wm_set_i(wm_state, i, WM_STATE_NORMAL);
+            cx = cx + 30;
+            cy = cy + 30;
+        }
+        i = i + 1;
+    }
+    ui_need_relayout = true;
+}
+
+fn wm_tile_windows() {
+    let mut count = 0;
+    let mut i = 0;
+    while i < wm_count {
+        let st = wm_get_i(wm_state, i);
+        if st == WM_STATE_NORMAL || st == WM_STATE_MAXIMIZED { count = count + 1; }
+        i = i + 1;
+    }
+    if count == 0 { return; }
+
+    let taskbar_h = cfg_taskbar_size;
+    let desk_h = g_screen_h - taskbar_h;
+    let mut desk_y = 0;
+    if cfg_taskbar_pos == CFG_POS_TOP { desk_y = taskbar_h; }
+
+    let mut cols = 1;
+    if count >= 2 { cols = 2; }
+    if count >= 5 { cols = 3; }
+    if count >= 10 { cols = 4; }
+    let rows = (count + cols - 1) / cols;
+
+    let tile_w = g_screen_w / cols;
+    let tile_h = desk_h / rows;
+
+    let mut idx = 0;
+    i = 0;
+    while i < wm_count {
+        let st = wm_get_i(wm_state, i);
+        if st == WM_STATE_NORMAL || st == WM_STATE_MAXIMIZED {
+            let col = idx - (idx / cols) * cols;
+            let row = idx / cols;
+            let tx = col * tile_w;
+            let ty = desk_y + row * tile_h;
+            let frame = wm_get_i(wm_frame_id, i);
+            ui_set_bounds(frame, tx, ty, tile_w, tile_h);
+            ui_set(frame, EF_POS_LEFT, tx);
+            ui_set(frame, EF_POS_TOP, ty);
+            ui_set(frame, EF_BORDER_RADIUS, 0);
+            ui_set(frame, EF_VISIBLE, 1);
+            wm_set_i(wm_state, i, WM_STATE_NORMAL);
+            idx = idx + 1;
+        }
+        i = i + 1;
+    }
+    ui_need_relayout = true;
+}
+
+fn render_snap_preview() {
+    if !snap_preview_active { return; }
+    let preview_color = rgb(cfg_accent_r / 3, cfg_accent_g / 3, cfg_accent_b / 3);
+    r2_fill_rounded_rect(snap_preview_x + 4, snap_preview_y + 4, snap_preview_w - 8, snap_preview_h - 8, preview_color, 8);
+    let border_color = rgb(cfg_accent_r, cfg_accent_g, cfg_accent_b);
+    r2_fill_rect(snap_preview_x + 4, snap_preview_y + 4, snap_preview_w - 8, 2, border_color);
+    r2_fill_rect(snap_preview_x + 4, snap_preview_y + snap_preview_h - 6, snap_preview_w - 8, 2, border_color);
+    r2_fill_rect(snap_preview_x + 4, snap_preview_y + 4, 2, snap_preview_h - 8, border_color);
+    r2_fill_rect(snap_preview_x + snap_preview_w - 6, snap_preview_y + 4, 2, snap_preview_h - 8, border_color);
+}
+
+fn render_alt_tab() {
+    if !alt_tab_active || alt_tab_count <= 0 { return; }
+
+    let item_size = 120;
+    let item_gap = 10;
+    let total_w = alt_tab_count * item_size + (alt_tab_count - 1) * item_gap + 40;
+    let total_h = item_size + 60;
+    let ox = (g_screen_w - total_w) / 2;
+    let oy = (g_screen_h - total_h) / 2;
+
+    // Background
+    r2_fill_rounded_rect(ox, oy, total_w, total_h, rgb(20, 24, 32), 12);
+    // Border
+    r2_fill_rect(ox, oy, total_w, 2, rgb(50, 56, 68));
+    r2_fill_rect(ox, oy + total_h - 2, total_w, 2, rgb(50, 56, 68));
+    r2_fill_rect(ox, oy, 2, total_h, rgb(50, 56, 68));
+    r2_fill_rect(ox + total_w - 2, oy, 2, total_h, rgb(50, 56, 68));
+
+    let mut ti = 0;
+    while ti < alt_tab_count {
+        let win_idx = wm_get_i(alt_tab_ids, ti);
+        let ix = ox + 20 + ti * (item_size + item_gap);
+        let iy = oy + 15;
+
+        if ti == alt_tab_index {
+            r2_fill_rounded_rect(ix - 4, iy - 4, item_size + 8, item_size + 8, rgb(cfg_accent_r / 2, cfg_accent_g / 2, cfg_accent_b / 2), 8);
+        }
+
+        // Window thumbnail
+        r2_fill_rounded_rect(ix, iy, item_size, item_size - 20, rgb(30, 35, 45), 6);
+        // Titlebar preview
+        r2_fill_rounded_rect(ix, iy, item_size, 16, rgb(cfg_titlebar_r, cfg_titlebar_g, cfg_titlebar_b), 6);
+
+        // Window title below thumbnail
+        let title_y = iy + item_size - 14;
+        let st = wm_get_i(wm_state, win_idx);
+        let mut title_color = rgb(201, 209, 217);
+        if st == WM_STATE_MINIMIZED { title_color = rgb(120, 130, 145); }
+        r2_text_fs(ix + 4, title_y, "Window " + to_string(win_idx), title_color, 11, 0, 0, 0);
+
+        ti = ti + 1;
+    }
+}
+
+// Phase 25: MScript extern declarations (ms_ prefix from MScript codegen)
+extern fn ms_on_counter_inc();
+extern fn ms_on_counter_dec();
+extern fn ms_on_counter_reset();
+extern fn ms_on_toggle_box();
+
+fn load_ui(w: int, h: int) {
+    parse_config();
+    let r2ml_content = generate_desktop_r2ml();
+    ui_root_id = r2ml_load_str(r2ml_content);
+    if ui_root_id < 0 {
+        print("[desktop] R2ML generation failed, trying file fallback");
+        ui_root_id = r2ml_load(hr_r2ml_path);
+    }
+    if ui_root_id < 0 {
+        print("[desktop] All loads failed");
+        ui_root_id = ui_window_root(w, h);
+    }
+    ui_set(ui_root_id, EF_W, w);
+    ui_set(ui_root_id, EF_H, h);
+
+    // Find desktop area and taskbar list for window manager
+    wm_desktop_id = ui_find_by_id("desktop-area");
+    wm_taskbar_list_id = ui_find_by_id("wm-taskbar-list");
+
+    // Make desktop-area use absolute layout so windows can be positioned
+    if wm_desktop_id >= 0 {
+        ui_set(wm_desktop_id, EF_LAYOUT, ELAYOUT_ABSOLUTE);
+    }
+
+    ui_layout(ui_root_id);
+
+    // Spawn demo windows
+    wm_spawn_demo_windows();
+    ui_layout(ui_root_id);
+}
+
+fn on_resize(w: int, h: int) {
+    ui_set(ui_root_id, EF_W, w);
+    ui_set(ui_root_id, EF_H, h);
+    ui_layout(ui_root_id);
+}
+
+fn on_button_click() {
+    click_count = click_count + 1;
+    ui_set_text(evt_target, "Clicked " + to_string(click_count) + "x");
+}
+
+fn register_ms_handlers() {
+    ui_register("on_counter_inc", ms_on_counter_inc as ptr);
+    ui_register("on_counter_dec", ms_on_counter_dec as ptr);
+    ui_register("on_counter_reset", ms_on_counter_reset as ptr);
+    ui_register("on_toggle_box", ms_on_toggle_box as ptr);
+}
+
+fn bind_events() {
+    let mut i = 0;
+    while i < ui_elem_count {
+        let tag = ui_get(i, EF_TAG);
+        if tag == ETAG_BUTTON {
+            ui_on(i, EVT_CLICK, on_button_click as ptr);
+        }
+        i = i + 1;
+    }
+}
+
+fn switch_to(path: string, w: int, h: int) {
+    let new_root = r2ml_load(path);
+    if new_root >= 0 {
+        hr_r2ml_path = path;
+        ui_root_id = new_root;
+        ui_set(ui_root_id, EF_W, w);
+        ui_set(ui_root_id, EF_H, h);
+        ui_layout(ui_root_id);
+        bind_events();
+        hr_setup_watch(hr_r2ml_path);
+        print("[switch] Loaded " + path);
+    } else {
+        print("[switch] Failed to load " + path);
+    }
+}
+
+fn hot_reload_ui() {
+    let cur_w = ui_get(ui_root_id, EF_W);
+    let cur_h = ui_get(ui_root_id, EF_H);
+    print("[hot-reload] Reloading desktop...");
+    parse_config();
+    let r2ml_content = generate_desktop_r2ml();
+    let new_root = r2ml_load_str(r2ml_content);
+    if new_root >= 0 {
+        ui_root_id = new_root;
+        ui_set(ui_root_id, EF_W, cur_w);
+        ui_set(ui_root_id, EF_H, cur_h);
+        ui_layout(ui_root_id);
+        bind_events();
+        print("[hot-reload] Reload complete (" + to_string(ui_elem_count) + " elements)");
+    } else {
+        print("[hot-reload] Failed to reload desktop");
+    }
+}
+
+fn render_ctx_menu() {
+    if !ctx_menu_visible { return; }
+    let menu_w = 220;
+    let item_h = 32;
+    let menu_items = 7;
+    let menu_h = item_h * menu_items + 16;
+    let mut mx = ctx_menu_x;
+    let mut my = ctx_menu_y;
+
+    // Clamp to screen
+    if mx + menu_w > fb_width { mx = fb_width - menu_w; }
+    if my + menu_h > fb_height { my = fb_height - menu_h; }
+
+    // Shadow
+    r2_fill_rect(mx + 4, my + 4, menu_w, menu_h, rgb(0, 0, 0));
+
+    // Background
+    r2_fill_rounded_rect(mx, my, menu_w, menu_h, rgb(30, 34, 42), 6);
+
+    // Border
+    r2_fill_rect(mx, my, menu_w, 1, rgb(55, 62, 76));
+    r2_fill_rect(mx, my + menu_h - 1, menu_w, 1, rgb(55, 62, 76));
+    r2_fill_rect(mx, my, 1, menu_h, rgb(55, 62, 76));
+    r2_fill_rect(mx + menu_w - 1, my, 1, menu_h, rgb(55, 62, 76));
+
+    // Hover highlight
+    let hmx = win32_mouse_x;
+    let hmy = win32_mouse_y;
+    if hmx >= mx && hmx <= mx + menu_w && hmy >= my + 4 && hmy <= my + menu_h - 4 {
+        let hover_idx = (hmy - my - 4) / item_h;
+        if hover_idx >= 0 && hover_idx < menu_items {
+            r2_fill_rect(mx + 4, my + 4 + hover_idx * item_h, menu_w - 8, item_h, rgb(50, 55, 70));
+        }
+    }
+
+    // Menu items: 0=Open Window, 1=Cascade, 2=Tile, 3=Refresh, separator, 4=Display Settings(dim), 5=Reload Config, separator, 6=About(dim)
+    let txt_color = rgb(210, 218, 226);
+    let dim_color = rgb(100, 110, 125);
+    let text_x = mx + 16;
+    let mut iy = my + 4;
+    r2_text_fs(text_x, iy + 8, "Open New Window", txt_color, 13, 0, 0, 0);
+    iy = iy + item_h;
+    r2_text_fs(text_x, iy + 8, "Cascade Windows", txt_color, 13, 0, 0, 0);
+    iy = iy + item_h;
+    r2_text_fs(text_x, iy + 8, "Tile Windows", txt_color, 13, 0, 0, 0);
+    iy = iy + item_h;
+    r2_text_fs(text_x, iy + 8, "Refresh Desktop", txt_color, 13, 0, 0, 0);
+    iy = iy + item_h;
+    // Separator
+    r2_fill_rect(mx + 10, iy, menu_w - 20, 1, rgb(50, 56, 68));
+    iy = iy + 4;
+    r2_text_fs(text_x, iy + 8, "Display Settings", dim_color, 13, 0, 0, 0);
+    iy = iy + item_h;
+    r2_text_fs(text_x, iy + 8, "Reload Config (F2)", txt_color, 13, 0, 0, 0);
+    iy = iy + item_h;
+    // Separator
+    r2_fill_rect(mx + 10, iy, menu_w - 20, 1, rgb(50, 56, 68));
+    iy = iy + 4;
+    r2_text_fs(text_x, iy + 8, "About R2ND Desktop", dim_color, 13, 0, 0, 0);
+}
+
+fn main() {
+    // Get screen size for fullscreen
+    let screen_w = GetSystemMetrics(0i32) as int;  // SM_CXSCREEN
+    let screen_h = GetSystemMetrics(1i32) as int;  // SM_CYSCREEN
+    g_screen_w = screen_w;
+    g_screen_h = screen_h;
+    let w = screen_w;
+    let h = screen_h;
+    let hwnd = win32_create_window("R2ND Desktop", w, h);
+    if hwnd == null {
+        print("Failed to create window!");
+        return;
+    }
+
+    // Make borderless fullscreen: WS_POPUP | WS_VISIBLE
+    SetWindowLongA(hwnd, -16i32, 0x90000000u32);
+    // Position at 0,0 covering full screen; SWP_FRAMECHANGED=0x20
+    SetWindowPos(hwnd, null, 0i32, 0i32, screen_w as i32, screen_h as i32, 0x20u32);
+    win32_show_window(hwnd);
+
+    gfx_init(w, h);
+    timer_init();
+    ui_init_all();
+
+    parse_config();
+
+    register_ms_handlers();
+    wm_init();
+    load_ui(w, h);
+    bind_events();
+
+    // Setup hot reload file watching
+    hr_setup_watch(hr_r2ml_path);
+    print("[hot-reload] Watching " + hr_r2ml_path + " for changes (press F11=debug, F12=inspector)");
+
+    let msg = alloc(48);
+    while win32_running {
+        while (PeekMessageA(msg, null, 0u32, 0u32, 1u32) as int) != 0 {
+            TranslateMessage(msg);
+            DispatchMessageA(msg);
+        }
+        if !win32_running { break; }
+
+        // Hot reload check
+        hr_check_file();
+        if hr_changed {
+            hr_changed = false;
+            hot_reload_ui();
+        }
+
+        // F1 = pulse dashboard, F2 = writer app, F3 = open any HTML file
+        if win32_key_down_flag {
+            if win32_key_code == VK_F1 {
+                hot_reload_ui();
+            }
+            if win32_key_code == VK_F2 {
+                hot_reload_ui();
+            }
+        }
+
+        // Alt+Tab window switcher
+        if win32_key_down_flag && win32_key_code == VK_TAB && win32_alt_down {
+            if !alt_tab_active {
+                alt_tab_count = 0;
+                let mut ai = 0;
+                while ai < wm_count {
+                    let ast = wm_get_i(wm_state, ai);
+                    if ast != WM_STATE_CLOSED {
+                        wm_set_i(alt_tab_ids, alt_tab_count, ai);
+                        alt_tab_count = alt_tab_count + 1;
+                    }
+                    ai = ai + 1;
+                }
+                if alt_tab_count > 0 {
+                    alt_tab_active = true;
+                    alt_tab_index = 0;
+                }
+            } else {
+                alt_tab_index = alt_tab_index + 1;
+                if alt_tab_index >= alt_tab_count { alt_tab_index = 0; }
+            }
+        }
+        // When Alt is released, apply selection
+        if alt_tab_active && !win32_alt_down {
+            if alt_tab_count > 0 && alt_tab_index < alt_tab_count {
+                let sel_idx = wm_get_i(alt_tab_ids, alt_tab_index);
+                let sel_state = wm_get_i(wm_state, sel_idx);
+                if sel_state == WM_STATE_MINIMIZED {
+                    wm_restore_window(sel_idx);
+                } else {
+                    wm_focus_window(sel_idx);
+                }
+            }
+            alt_tab_active = false;
+        }
+
+        // Right-click context menu
+        if win32_rclick {
+            if ctx_menu_visible {
+                ctx_menu_visible = false;
+            } else {
+                ctx_menu_visible = true;
+                ctx_menu_x = win32_rclick_x;
+                ctx_menu_y = win32_rclick_y;
+            }
+        }
+        // Left-click dismisses context menu
+        if win32_mouse_clicked && ctx_menu_visible {
+            let mx = win32_mouse_x;
+            let my = win32_mouse_y;
+            let menu_w = 220;
+            let item_h = 32;
+            let menu_h = item_h * 7 + 16;
+            let in_menu = mx >= ctx_menu_x && mx <= ctx_menu_x + menu_w && my >= ctx_menu_y && my <= ctx_menu_y + menu_h;
+            if in_menu {
+                let rel_y = my - ctx_menu_y - 4;
+                let item_idx = rel_y / item_h;
+                if item_idx == 0 {
+                    // Open new window
+                    let nw_x = ctx_menu_x;
+                    let nw_y = ctx_menu_y;
+                    let nw = wm_create_window("Window " + to_string(wm_count), nw_x, nw_y, 450, 300);
+                    if nw >= 0 {
+                        let nc = wm_get_i(wm_content_id, nw);
+                        let nl = ui_label(nc, "New window created.");
+                        ui_set(nl, EF_FG, rgb(201, 209, 217) as int);
+                        ui_set(nl, EF_FG_SET, 1);
+                        ui_set(nl, EF_FONT_SIZE, 13);
+                        ui_set(nl, EF_FONT_SIZE_SET, 1);
+                        ui_layout(ui_root_id);
+                    }
+                }
+                if item_idx == 1 { wm_cascade_windows(); }
+                if item_idx == 2 { wm_tile_windows(); }
+                if item_idx == 3 { hot_reload_ui(); }
+                if item_idx == 5 { hot_reload_ui(); }
+            }
+            ctx_menu_visible = false;
+        }
+
+        if win32_width != fb_width || win32_height != fb_height {
+            gfx_resize(win32_width, win32_height);
+            on_resize(win32_width, win32_height);
+        }
+
+        frame_counter = frame_counter + 1;
+
+        // ── WM button intercept BEFORE ui_process_events ──
+        if win32_mouse_clicked {
+            let wm_hit = ui_hit_test(win32_mouse_x, win32_mouse_y);
+            if wm_hit >= 0 {
+                let mut wm_consumed = false;
+                let mut wc = wm_hit;
+                let mut wd = 0;
+                while wc >= 0 && wd < 10 && !wm_consumed {
+                    let mut wi = 0;
+                    while wi < wm_count && !wm_consumed {
+                        if wm_get_i(wm_state, wi) != WM_STATE_CLOSED {
+                            if wm_get_i(wm_close_id, wi) == wc { wm_close_window(wi); wm_consumed = true; }
+                            if !wm_consumed && wm_get_i(wm_max_id, wi) == wc { wm_maximize_window(wi); wm_consumed = true; }
+                            if !wm_consumed && wm_get_i(wm_min_id, wi) == wc { wm_minimize_window(wi); wm_consumed = true; }
+                            if !wm_consumed && wm_get_i(wm_taskbtn_id, wi) == wc {
+                                let st = wm_get_i(wm_state, wi);
+                                if st == WM_STATE_MINIMIZED { wm_restore_window(wi); }
+                                else { wm_minimize_window(wi); }
+                                wm_consumed = true;
+                            }
+                        }
+                        wi = wi + 1;
+                    }
+                    wc = ui_get(wc, EF_PARENT);
+                    wd = wd + 1;
+                }
+                if wm_consumed {
+                    win32_mouse_clicked = false;
+                } else {
+                    // Double-click titlebar
+                    if frame_counter - dblclick_last_frame < 20 {
+                        let mut tc = wm_hit;
+                        let mut td = 0;
+                        while tc >= 0 && td < 10 {
+                            let mut wi = 0;
+                            while wi < wm_count {
+                                if wm_get_i(wm_titlebar_id, wi) == tc && wm_get_i(wm_state, wi) != WM_STATE_CLOSED {
+                                    wm_maximize_window(wi);
+                                    win32_mouse_clicked = false;
+                                    wi = wm_count; tc = -1;
+                                }
+                                wi = wi + 1;
+                            }
+                            if tc >= 0 { tc = ui_get(tc, EF_PARENT); }
+                            td = td + 1;
+                        }
+                    }
+                    dblclick_last_frame = frame_counter;
+                    // Focus window
+                    let mut fc = wm_hit;
+                    let mut fd = 0;
+                    while fc >= 0 && fd < 15 {
+                        let mut wi = 0;
+                        while wi < wm_count {
+                            if wm_get_i(wm_frame_id, wi) == fc && wm_get_i(wm_state, wi) != WM_STATE_CLOSED {
+                                wm_focus_window(wi); fc = -1; wi = wm_count;
+                            }
+                            wi = wi + 1;
+                        }
+                        if fc >= 0 { fc = ui_get(fc, EF_PARENT); }
+                        fd = fd + 1;
+                    }
+                }
+            }
+        }
+
+        // Save drag ID before events (mouse_released clears panel_drag_id)
+        if panel_drag_id >= 0 { last_drag_id = panel_drag_id; }
+
+        // Check snap on the same frame as release, BEFORE events clear panel_drag_id
+        if win32_mouse_released && panel_drag_id >= 0 && snap_pending_target > 0 {
+            let mut si = 0;
+            while si < wm_count {
+                if wm_get_i(wm_frame_id, si) == panel_drag_id && wm_get_i(wm_state, si) != WM_STATE_CLOSED {
+                    let snap_frame = panel_drag_id;
+                    if wm_get_i(wm_state, si) != WM_STATE_MAXIMIZED {
+                        wm_set_i(wm_save_x, si, ui_get(snap_frame, EF_POS_LEFT));
+                        wm_set_i(wm_save_y, si, ui_get(snap_frame, EF_POS_TOP));
+                        wm_set_i(wm_save_w, si, ui_get(snap_frame, EF_W));
+                        wm_set_i(wm_save_h, si, ui_get(snap_frame, EF_H));
+                    }
+                    let sp_px = ui_get(ui_get(snap_frame, EF_PARENT), EF_X);
+                    let sp_py = ui_get(ui_get(snap_frame, EF_PARENT), EF_Y);
+                    ui_set_bounds(snap_frame, snap_pending_x, snap_pending_y, snap_pending_w, snap_pending_h);
+                    ui_set(snap_frame, EF_POS_LEFT, snap_pending_x - sp_px);
+                    ui_set(snap_frame, EF_POS_TOP, snap_pending_y - sp_py);
+                    if snap_pending_target == 3 {
+                        wm_set_i(wm_state, si, WM_STATE_MAXIMIZED);
+                        ui_set(snap_frame, EF_BORDER_RADIUS, 0);
+                    } else {
+                        wm_set_i(wm_state, si, WM_STATE_NORMAL);
+                        ui_set(snap_frame, EF_BORDER_RADIUS, 8);
+                    }
+                    ui_need_relayout = true;
+                    // Clear drag so ui_process_events doesn't move it back
+                    panel_drag_id = -1;
+                    si = wm_count;
+                }
+                si = si + 1;
+            }
+            snap_pending_target = 0;
+            snap_target = 0;
+            snap_preview_active = false;
+        }
+        if win32_mouse_released {
+            last_drag_id = -1;
+            snap_pending_target = 0;
+        }
+
+        ui_process_events(ui_root_id);
+
+        // If dragging a maximized window, restore it to saved size centered on cursor
+        if panel_drag_id >= 0 {
+            let mut di = 0;
+            while di < wm_count {
+                if wm_get_i(wm_frame_id, di) == panel_drag_id && wm_get_i(wm_state, di) == WM_STATE_MAXIMIZED {
+                    let sw = wm_get_i(wm_save_w, di);
+                    let sh = wm_get_i(wm_save_h, di);
+                    let rx = win32_mouse_x - sw / 2;
+                    let ry = win32_mouse_y - 15;
+                    ui_set(panel_drag_id, EF_W, sw);
+                    ui_set(panel_drag_id, EF_ORIG_W, sw);
+                    ui_set(panel_drag_id, EF_H, sh);
+                    ui_set(panel_drag_id, EF_ORIG_H, sh);
+                    ui_set(panel_drag_id, EF_BORDER_RADIUS, 8);
+                    let px = ui_get(ui_get(panel_drag_id, EF_PARENT), EF_X);
+                    let py = ui_get(ui_get(panel_drag_id, EF_PARENT), EF_Y);
+                    ui_set(panel_drag_id, EF_POS_LEFT, rx - px);
+                    ui_set(panel_drag_id, EF_POS_TOP, ry - py);
+                    panel_drag_off_x = sw / 2;
+                    panel_drag_off_y = 15;
+                    wm_set_i(wm_state, di, WM_STATE_NORMAL);
+                    ui_need_relayout = true;
+                    di = wm_count;
+                }
+                di = di + 1;
+            }
+        }
+
+        // Snap detection during drag
+        snap_preview_active = false;
+        if panel_drag_id >= 0 {
+            let smx = win32_mouse_x;
+            let smy = win32_mouse_y;
+            let taskbar_h = cfg_taskbar_size;
+            let desk_h = g_screen_h - taskbar_h;
+            let mut desk_y = 0;
+            if cfg_taskbar_pos == CFG_POS_TOP { desk_y = taskbar_h; }
+
+            snap_target = 0;
+            if smx <= 5 {
+                snap_preview_active = true;
+                snap_preview_x = 0;
+                snap_preview_y = desk_y;
+                snap_preview_w = g_screen_w / 2;
+                snap_preview_h = desk_h;
+                snap_target = 1;
+            }
+            if smx >= g_screen_w - 5 {
+                snap_preview_active = true;
+                snap_preview_x = g_screen_w / 2;
+                snap_preview_y = desk_y;
+                snap_preview_w = g_screen_w / 2;
+                snap_preview_h = desk_h;
+                snap_target = 2;
+            }
+            if smy <= 5 && smx > 5 && smx < g_screen_w - 5 {
+                snap_preview_active = true;
+                snap_preview_x = 0;
+                snap_preview_y = desk_y;
+                snap_preview_w = g_screen_w;
+                snap_preview_h = desk_h;
+                snap_target = 3;
+            }
+            // Persist snap info for the release frame
+            if snap_target > 0 {
+                snap_pending_target = snap_target;
+                snap_pending_x = snap_preview_x;
+                snap_pending_y = snap_preview_y;
+                snap_pending_w = snap_preview_w;
+                snap_pending_h = snap_preview_h;
+            } else {
+                snap_pending_target = 0;
+            }
+        }
+
+        // Re-layout if scroll or any state change requires it
+        if ui_need_relayout {
+            ui_layout(ui_root_id);
+            ui_need_relayout = false;
+        }
+
+        gfx_clear(rgb(10, 10, 10));
+        if ui_root_id >= 0 {
+            state_update();
+        }
+        ui_render(ui_root_id);
+        render_snap_preview();
+        render_alt_tab();
+        render_ctx_menu();
+        if ui_state_inspector { ui_debug_draw_state(); }
+        gfx_present(hwnd);
+        win32_clear_input();
+        Sleep(1u32);
+    }
+
+    free(msg);
+    ui_destroy_all();
+    gfx_destroy();
+}
